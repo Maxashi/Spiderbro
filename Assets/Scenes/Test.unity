@@ -809,7 +809,7 @@ PrefabInstance:
     - target: {fileID: -280959074231470967, guid: d668b0eb11b57be109fdcaa53d42f00f, type: 3}
       propertyPath: 'm_Materials.Array.data[0]'
       value: 
-      objectReference: {fileID: 2100000, guid: 6f53b72f25c54e1f78e54afdaaa1ff96, type: 2}
+      objectReference: {fileID: 2100000, guid: 3ff2d5de03ac3098c8620bdb7dd667e8, type: 2}
     - target: {fileID: -65758432642192958, guid: d668b0eb11b57be109fdcaa53d42f00f, type: 3}
       propertyPath: m_ScaleInLightmap
       value: 0.05
