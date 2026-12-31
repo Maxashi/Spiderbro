@@ -1,4 +1,4 @@
-name: WebGL build
+name: Distribution builds
 
 on:
   pull_request:
@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   build:
-    name: Build WebGL
+    name: Build Web and native
     runs-on:
       - self-hosted
       - Linux
@@ -36,19 +36,26 @@ jobs:
           SPIDERBRO_WEBGL_COMPRESSION: Brotli
         run: ./scripts/build-webgl.sh "$RUNNER_TEMP/Spiderbro-WebGL"
 
-      - name: Package WebGL artifact
+      - name: Build Linux artifact
+        env:
+          SPIDERBRO_BUILD_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          SPIDERBRO_DEVELOPMENT_BUILD: ${{ github.event_name == 'pull_request' && '1' || '0' }}
+          SPIDERBRO_NATIVE_TARGET: Linux64
+        run: ./scripts/build-native.sh "$RUNNER_TEMP/Spiderbro-Linux/Spiderbro.x86_64"
+
+      - name: Package distribution artifacts
         shell: bash
         run: |
-          release_name="Spiderbro-WebGL-${GITHUB_REF_NAME//\//-}"
+          release_suffix="${GITHUB_REF_NAME//\//-}"
           mkdir -p artifacts
-          (cd "$RUNNER_TEMP/Spiderbro-WebGL" && zip -qr "$GITHUB_WORKSPACE/artifacts/$release_name.zip" .)
-          echo "RELEASE_ARCHIVE=$release_name.zip" >> "$GITHUB_ENV"
+          (cd "$RUNNER_TEMP/Spiderbro-WebGL" && zip -qr "$GITHUB_WORKSPACE/artifacts/Spiderbro-WebGL-$release_suffix.zip" .)
+          (cd "$RUNNER_TEMP/Spiderbro-Linux" && zip -qr "$GITHUB_WORKSPACE/artifacts/Spiderbro-Linux-$release_suffix.zip" .)
 
-      - name: Upload WebGL artifact
+      - name: Upload distribution artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Spiderbro-WebGL
-          path: artifacts/${{ env.RELEASE_ARCHIVE }}
+          name: Spiderbro-distributions
+          path: artifacts/*.zip
           if-no-files-found: error
           retention-days: 30
 
@@ -58,11 +65,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "artifacts/$RELEASE_ARCHIVE" \
+            gh release upload "$GITHUB_REF_NAME" artifacts/*.zip \
               --repo "$GITHUB_REPOSITORY" \
               --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "artifacts/$RELEASE_ARCHIVE" \
+            gh release create "$GITHUB_REF_NAME" artifacts/*.zip \
               --repo "$GITHUB_REPOSITORY" \
               --title "Spiderbro $GITHUB_REF_NAME" \
               --generate-notes \

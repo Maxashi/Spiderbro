@@ -28,6 +28,12 @@ public class ImprovedWallWalker : MonoBehaviour
 
     [Header("Camera")]
     public float mouseSensitivity = 2f;
+    [Tooltip("Degrees per second for the controller right stick.")]
+    public float gamepadLookSensitivity = 110f;
+    [Range(0f, 0.5f)]
+    [Tooltip("Ignores drift from the controller's right stick and movement stick.")]
+    public float gamepadDeadZone = 0.18f;
+    public bool invertGamepadLookY;
     public float maxLookAngle = 80f;
     [Tooltip("Maximum downward camera angle relative to the current surface.")]
     public float maxDownLookAngle = 15f;
@@ -46,15 +52,18 @@ public class ImprovedWallWalker : MonoBehaviour
 
     [Header("Trajectory")]
     public float trajectoryDuration = 4f;
-    public float trajectoryStep = 0.05f;
+    public float trajectoryStep = 0.075f;
+    [Range(0.01f, 0.2f)]
+    [Tooltip("Seconds between trajectory simulations. 0.05 gives smooth aiming at 20 updates per second.")]
+    public float trajectoryUpdateInterval = 0.05f;
     public float trajectoryWidth = 0.035f;
     public Color trajectoryColor = new Color(0.25f, 0.85f, 1f, 0.9f);
     public Color landingColor = new Color(0.25f, 0.9f, 1f, 0.8f);
     public float landingMarkerSize = 0.85f;
 
     [Header("Debug")]
-    public bool debugMovement = true;
-    public bool debugOverlay = true;
+    public bool debugMovement;
+    public bool debugOverlay;
 
     [HideInInspector] public Vector3 velocity;
 
@@ -80,6 +89,7 @@ public class ImprovedWallWalker : MonoBehaviour
     Vector3 normal = Vector3.up;
     Vector3 airForward = Vector3.forward;
     float airUntil;
+    float nextTrajectoryUpdateTime;
     float defaultFieldOfView;
     Vector3 aimLandingPoint;
     bool hasAimLandingPoint;
@@ -116,7 +126,8 @@ public class ImprovedWallWalker : MonoBehaviour
 
     void Update()
     {
-        if (Input.GetMouseButtonDown(0) && Cursor.lockState != CursorLockMode.Locked)
+        if ((Input.GetMouseButtonDown(0) || HasGamepadInput()) &&
+            Cursor.lockState != CursorLockMode.Locked)
             CaptureCursor();
 
         Look();
@@ -138,6 +149,8 @@ public class ImprovedWallWalker : MonoBehaviour
 
     void Record(int i, Vector3 origin, Vector3 dir, float dist, float r, bool hit, RaycastHit h, Color c)
     {
+        if (!debugMovement) return;
+
         casts[i] = new DebugCast
         {
             valid = true, hit = hit, origin = origin, dir = dir, dist = hit ? h.distance : dist,
@@ -178,18 +191,28 @@ public class ImprovedWallWalker : MonoBehaviour
         }
     }
 
+#if UNITY_EDITOR
     void OnGUI()
     {
         if (!debugOverlay) return;
         GUI.Label(new Rect(10, 10, 420, 100),
             $"State: {(IsStuck ? "STUCK" : "AIR")}\nNormal: {normal:F2}\nBody up: {transform.up:F2}\nSpeed: {velocity.magnitude:F2}");
     }
+#endif
 
     void Look()
     {
-        float sensitivity = IsAiming ? mouseSensitivity * aimMouseSensitivity : mouseSensitivity;
-        float mx = Input.GetAxis("Mouse X") * sensitivity;
-        float my = Input.GetAxis("Mouse Y") * sensitivity;
+        float aimScale = IsAiming ? aimMouseSensitivity : 1f;
+        float gamepadX = ApplyDeadZone(Input.GetAxis("Gamepad Look X"));
+        float gamepadY = ApplyDeadZone(Input.GetAxis("Gamepad Look Y"));
+        if (invertGamepadLookY) gamepadY = -gamepadY;
+
+        float mx = Input.GetAxis("Mouse X") * mouseSensitivity
+                   + gamepadX * gamepadLookSensitivity * Time.unscaledDeltaTime;
+        float my = Input.GetAxis("Mouse Y") * mouseSensitivity
+                   + gamepadY * gamepadLookSensitivity * Time.unscaledDeltaTime;
+        mx *= aimScale;
+        my *= aimScale;
 
         if (IsAiming || !IsStuck)
         {
@@ -253,20 +276,27 @@ public class ImprovedWallWalker : MonoBehaviour
             return;
         }
 
-        if (Input.GetButtonDown("Jump"))
+        bool jumpPressed = Input.GetButtonDown("Jump")
+                           || Input.GetKeyDown(KeyCode.JoystickButton0);
+        bool jumpReleased = Input.GetButtonUp("Jump")
+                            || Input.GetKeyUp(KeyCode.JoystickButton0);
+
+        if (jumpPressed)
         {
             IsAiming = true;
+            nextTrajectoryUpdateTime = 0f;
             velocity = Vector3.zero;
             cameraForward = Vector3.ProjectOnPlane(cameraForward, normal).normalized;
             if (cameraForward.sqrMagnitude < 1e-4f) cameraForward = Vector3.ProjectOnPlane(transform.forward, normal).normalized;
         }
 
-        if (IsAiming && Input.GetButtonUp("Jump")) LaunchJump();
+        if (IsAiming && jumpReleased) LaunchJump();
     }
 
     void WalkSurface()
     {
-        Vector3 input = transform.forward * Input.GetAxis("Vertical") + transform.right * Input.GetAxis("Horizontal");
+        Vector3 input = transform.forward * ReadMoveAxis("Vertical")
+                        + transform.right * ReadMoveAxis("Horizontal");
         Vector3 dir = Vector3.ProjectOnPlane(input, normal);
         if (dir.sqrMagnitude > 1f) dir.Normalize();
 
@@ -517,6 +547,13 @@ public class ImprovedWallWalker : MonoBehaviour
             return;
         }
 
+        if (Time.unscaledTime < nextTrajectoryUpdateTime)
+        {
+            UpdateLandingMarkerPulse();
+            return;
+        }
+        nextTrajectoryUpdateTime = Time.unscaledTime + trajectoryUpdateInterval;
+
         trajectoryPoints.Clear();
         Vector3 position = transform.position;
         Vector3 simulatedVelocity = GetJumpVelocity();
@@ -560,9 +597,15 @@ public class ImprovedWallWalker : MonoBehaviour
             landingMarker.transform.SetPositionAndRotation(
                 aimLandingPoint,
                 Quaternion.LookRotation(-landingHit.normal));
-            float pulse = 0.9f + Mathf.Sin(Time.time * 5f) * 0.1f;
-            landingMarker.transform.localScale = Vector3.one * (landingMarkerSize * pulse);
+            UpdateLandingMarkerPulse();
         }
+    }
+
+    void UpdateLandingMarkerPulse()
+    {
+        if (!landingMarker.enabled || !hasAimLandingPoint) return;
+        float pulse = 0.9f + Mathf.Sin(Time.unscaledTime * 5f) * 0.1f;
+        landingMarker.transform.localScale = Vector3.one * (landingMarkerSize * pulse);
     }
 
     void SetAimVisualsVisible(bool visible)
@@ -592,6 +635,29 @@ public class ImprovedWallWalker : MonoBehaviour
     {
         Cursor.lockState = CursorLockMode.Locked;
         Cursor.visible = false;
+    }
+
+    float ReadMoveAxis(string axisName)
+    {
+        return ApplyDeadZone(Input.GetAxis(axisName));
+    }
+
+    float ApplyDeadZone(float value)
+    {
+        float magnitude = Mathf.Abs(value);
+        if (magnitude <= gamepadDeadZone) return 0f;
+
+        return Mathf.Sign(value) * ((magnitude - gamepadDeadZone) / (1f - gamepadDeadZone));
+    }
+
+    bool HasGamepadInput()
+    {
+        return Mathf.Abs(Input.GetAxis("Horizontal")) > gamepadDeadZone
+               || Mathf.Abs(Input.GetAxis("Vertical")) > gamepadDeadZone
+               || Mathf.Abs(Input.GetAxis("Gamepad Look X")) > gamepadDeadZone
+               || Mathf.Abs(Input.GetAxis("Gamepad Look Y")) > gamepadDeadZone
+               || Input.GetKeyDown(KeyCode.JoystickButton0)
+               || Input.GetKeyDown(KeyCode.JoystickButton3);
     }
 
     void OnDestroy()

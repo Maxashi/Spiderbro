@@ -10,24 +10,36 @@ namespace Spiderbro.Editor.Shipping
     public static class WebGLBuild
     {
         private const string DefaultOutputDirectory = "Builds/WebGL";
+        private const int WebQualityLevel = 0;
+        private const int NativeQualityLevel = 2;
 
         public static void Build()
         {
             string outputDirectory = GetFullPath(GetArgument("-buildOutput", DefaultOutputDirectory));
-            bool developmentBuild = GetArgument("-buildDevelopment", "0") == "1";
             WebGLCompressionFormat compressionFormat = GetCompressionFormat();
-            string version = Environment.GetEnvironmentVariable("SPIDERBRO_BUILD_VERSION");
-
-            if (!string.IsNullOrWhiteSpace(version))
-            {
-                version = version.Trim();
-                PlayerSettings.bundleVersion = version.StartsWith("v", StringComparison.OrdinalIgnoreCase)
-                    ? version.Substring(1)
-                    : version;
-            }
-
             PlayerSettings.WebGL.compressionFormat = compressionFormat;
             PlayerSettings.WebGL.decompressionFallback = compressionFormat != WebGLCompressionFormat.Disabled;
+
+            Build(BuildTarget.WebGL, outputDirectory, compressionFormat.ToString(), WebQualityLevel);
+        }
+
+        public static void BuildNative()
+        {
+            BuildTarget target = GetNativeTarget();
+            string outputPath = GetFullPath(GetArgument("-buildOutput", GetDefaultNativeOutput(target)));
+
+            Build(target, outputPath, "None", NativeQualityLevel);
+        }
+
+        private static void Build(
+            BuildTarget target,
+            string outputPath,
+            string compression,
+            int qualityLevel)
+        {
+            bool developmentBuild = GetArgument("-buildDevelopment", "0") == "1";
+            ApplyVersion();
+            QualitySettings.SetQualityLevel(qualityLevel, true);
 
             string[] scenes = GetEnabledScenes();
             if (scenes.Length == 0)
@@ -35,13 +47,14 @@ namespace Spiderbro.Editor.Shipping
                 throw new InvalidOperationException("No scenes are enabled in Editor Build Settings.");
             }
 
-            Directory.CreateDirectory(outputDirectory);
+            string manifestDirectory = GetManifestDirectory(target, outputPath);
+            Directory.CreateDirectory(manifestDirectory);
 
             BuildPlayerOptions options = new BuildPlayerOptions
             {
                 scenes = scenes,
-                locationPathName = outputDirectory,
-                target = BuildTarget.WebGL,
+                locationPathName = outputPath,
+                target = target,
                 options = developmentBuild
                     ? BuildOptions.Development | BuildOptions.AllowDebugging
                     : BuildOptions.None
@@ -55,11 +68,22 @@ namespace Spiderbro.Editor.Shipping
                     + $"{report.summary.totalWarnings} warning(s).");
             }
 
-            WriteBuildManifest(outputDirectory, developmentBuild, compressionFormat);
+            WriteBuildManifest(manifestDirectory, target, developmentBuild, compression);
             Debug.Log(
-                $"WebGL build completed at {outputDirectory} "
+                $"{target} build completed at {outputPath} "
                 + $"({report.summary.totalSize / 1024f / 1024f:0.0} MiB, "
                 + $"{report.summary.totalTime.TotalSeconds:0.0}s).");
+        }
+
+        private static void ApplyVersion()
+        {
+            string version = Environment.GetEnvironmentVariable("SPIDERBRO_BUILD_VERSION");
+            if (string.IsNullOrWhiteSpace(version)) return;
+
+            version = version.Trim();
+            PlayerSettings.bundleVersion = version.StartsWith("v", StringComparison.OrdinalIgnoreCase)
+                ? version.Substring(1)
+                : version;
         }
 
         private static string[] GetEnabledScenes()
@@ -89,6 +113,49 @@ namespace Spiderbro.Editor.Shipping
             return compressionFormat;
         }
 
+        private static BuildTarget GetNativeTarget()
+        {
+            string requestedTarget = GetArgument("-buildTarget", GetHostNativeTargetName());
+            switch (requestedTarget.ToLowerInvariant())
+            {
+                case "linux":
+                case "linux64":
+                    return BuildTarget.StandaloneLinux64;
+                case "windows":
+                case "win":
+                case "win64":
+                    return BuildTarget.StandaloneWindows64;
+                case "mac":
+                case "macos":
+                case "osx":
+                    return BuildTarget.StandaloneOSX;
+                default:
+                    throw new ArgumentException(
+                        $"Unknown native build target '{requestedTarget}'. "
+                        + "Use Linux64, Windows64, or macOS.");
+            }
+        }
+
+        private static string GetHostNativeTargetName()
+        {
+            if (Application.platform == RuntimePlatform.OSXEditor) return "macOS";
+            if (Application.platform == RuntimePlatform.WindowsEditor) return "Windows64";
+            return "Linux64";
+        }
+
+        private static string GetDefaultNativeOutput(BuildTarget target)
+        {
+            switch (target)
+            {
+                case BuildTarget.StandaloneWindows64:
+                    return "Builds/Native/Windows/Spiderbro.exe";
+                case BuildTarget.StandaloneOSX:
+                    return "Builds/Native/macOS/Spiderbro.app";
+                default:
+                    return "Builds/Native/Linux/Spiderbro.x86_64";
+            }
+        }
+
         private static string GetArgument(string name, string defaultValue)
         {
             string[] arguments = Environment.GetCommandLineArgs();
@@ -110,15 +177,16 @@ namespace Spiderbro.Editor.Shipping
 
         private static void WriteBuildManifest(
             string outputDirectory,
+            BuildTarget target,
             bool developmentBuild,
-            WebGLCompressionFormat compressionFormat)
+            string compression)
         {
             BuildManifest manifest = new BuildManifest
             {
                 unityVersion = Application.unityVersion,
                 productVersion = PlayerSettings.bundleVersion,
-                buildTarget = BuildTarget.WebGL.ToString(),
-                compression = compressionFormat.ToString(),
+                buildTarget = target.ToString(),
+                compression = compression,
                 development = developmentBuild,
                 commit = Environment.GetEnvironmentVariable("GITHUB_SHA") ?? string.Empty,
                 createdAtUtc = DateTime.UtcNow.ToString("O")
@@ -127,6 +195,14 @@ namespace Spiderbro.Editor.Shipping
             File.WriteAllText(
                 Path.Combine(outputDirectory, "build-manifest.json"),
                 JsonUtility.ToJson(manifest, true) + "\n");
+        }
+
+        private static string GetManifestDirectory(BuildTarget target, string outputPath)
+        {
+            if (target == BuildTarget.WebGL) return outputPath;
+
+            string parent = Path.GetDirectoryName(outputPath);
+            return string.IsNullOrEmpty(parent) ? Directory.GetCurrentDirectory() : parent;
         }
 
         [Serializable]
